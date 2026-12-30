@@ -33,6 +33,15 @@
     });
   }
 
+  // The bait only carries this id. It is derived from the secret code and
+  // cannot be turned back into it. Same derivation as backend/src/guard.rs.
+  async function kitIdFor(code) {
+    var digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(code));
+    return Array.from(new Uint8Array(digest).slice(0, 16), function (b) {
+      return b.toString(16).padStart(2, '0');
+    }).join('');
+  }
+
   function drawDecoyImage(seed) {
     var canvas = document.createElement('canvas');
     canvas.width = 480; canvas.height = 640;
@@ -90,12 +99,15 @@
   }
 
   async function buildKit() {
-    var kitId = uuid();
+    var code = uuid();
+    var kitId = await kitIdFor(code);
     var folder = folderName().replace(/[\\/:*?"<>|]/g, '').trim() || 'Privat';
 
     // iOS cannot save a zip / folder from the browser. Ship one .html file.
     if (isIOS()) {
-      return buildSingleHtml(kitId, folder);
+      var single = await buildSingleHtml(kitId, folder);
+      single.code = code;
+      return single;
     }
 
     var templateText = await fetchTemplate();
@@ -115,7 +127,7 @@
     }
 
     var zipBlob = MiniZip.buildZip(files);
-    return { kitId: kitId, folder: folder, blob: zipBlob, filename: 'laura-kit.zip', singleFile: false };
+    return { code: code, kitId: kitId, folder: folder, blob: zipBlob, filename: 'laura-kit.zip', singleFile: false };
   }
 
   // Cross-platform download. iOS Safari silently ignores `download` on
@@ -201,11 +213,11 @@
     hint.hidden = false;
   }
 
-  function renderResult(kitId, folder, singleFile) {
+  function renderResult(code, folder, singleFile) {
     var box = document.getElementById('result');
     box.hidden = false;
-    document.getElementById('resultCode').textContent = kitId;
-    var lookupUrl = BEACON_BASE ? (BEACON_BASE + '/lookup/' + kitId) : '(kein backend konfiguriert)';
+    document.getElementById('resultCode').textContent = code;
+    var lookupUrl = BEACON_BASE ? (BEACON_BASE + '/lookup') : '(kein backend konfiguriert)';
     var link = document.getElementById('resultLink');
     link.textContent = lookupUrl;
     if (BEACON_BASE) link.href = lookupUrl;
@@ -250,7 +262,7 @@
       try {
         var kit = await buildKit();
         downloadBlob(kit.blob, kit.filename);
-        renderResult(kit.kitId, kit.folder, kit.singleFile);
+        renderResult(kit.code, kit.folder, kit.singleFile);
       } catch (err) {
         console.error(err);
         alert('kit-erstellung fehlgeschlagen: ' + err.message);

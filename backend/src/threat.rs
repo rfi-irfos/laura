@@ -1,12 +1,13 @@
 use axum::{
-    extract::{Json, State},
-    http::StatusCode,
+    extract::{ConnectInfo, Json, State},
+    http::{HeaderMap, StatusCode},
     response::IntoResponse,
 };
 use serde::Deserialize;
 use serde_json::Value;
+use std::net::SocketAddr;
 
-use crate::AppState;
+use crate::{guard, AppState};
 
 /// A passive *sighting*: one detection module reporting something it
 /// observed on the operator's own machine/network. Same spirit as the
@@ -46,8 +47,14 @@ const ALLOWED_SEVERITIES: &[&str] = &["low", "medium", "high"];
 /// gated behind /internal/review (human review) exactly like beacon hits.
 pub async fn report(
     State(state): State<AppState>,
+    peer: Option<ConnectInfo<SocketAddr>>,
+    headers: HeaderMap,
     Json(payload): Json<Sighting>,
 ) -> impl IntoResponse {
+    let ip = guard::client_ip(&headers, state.trusted_ip_header.as_deref(), peer.map(|p| p.0));
+    if !state.limit.allow(&ip) {
+        return (StatusCode::TOO_MANY_REQUESTS, "slow down");
+    }
     let sense = if ALLOWED_SENSES.contains(&payload.sense.as_str()) {
         payload.sense
     } else {
@@ -61,7 +68,7 @@ pub async fn report(
     let evidence =
         serde_json::to_string(&payload.evidence).unwrap_or_else(|_| "{}".to_string());
 
-    let _ = sqlx::query(
+    let stored = sqlx::query(
         "INSERT INTO threat_sightings (sense, kind, severity, summary, evidence_json, host) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
     )
@@ -73,6 +80,10 @@ pub async fn report(
     .bind(&payload.host)
     .execute(&state.db)
     .await;
+    if let Err(e) = stored {
+        tracing::error!(error = %e, "threat sighting NOT stored");
+        return (StatusCode::SERVICE_UNAVAILABLE, "not recorded");
+    }
 
     tracing::info!(
         sense = %sense,

@@ -1,21 +1,13 @@
 use axum::{
     body::Body,
-    extract::{Query, State},
-    http::{header, HeaderMap},
+    extract::{ConnectInfo, Query, State},
+    http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
 use std::collections::HashMap;
+use std::net::SocketAddr;
 
-use crate::AppState;
-
-fn client_ip(headers: &HeaderMap) -> String {
-    headers
-        .get("fly-client-ip")
-        .or_else(|| headers.get("x-forwarded-for"))
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.split(',').next().unwrap_or(s).trim().to_string())
-        .unwrap_or_else(|| "unknown".to_string())
-}
+use crate::{guard, AppState};
 
 /// GET /beacon/pixel.gif?kit=<id> — fires when a copied kit is opened
 /// anywhere, from any browser. Same mechanism as any website's own
@@ -23,11 +15,15 @@ fn client_ip(headers: &HeaderMap) -> String {
 /// record what it sent. No code runs on their device beyond that request.
 pub async fn pixel(
     State(state): State<AppState>,
+    peer: Option<ConnectInfo<SocketAddr>>,
     headers: HeaderMap,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
     let kit_id = params.get("kit").cloned().unwrap_or_default();
-    let ip = client_ip(&headers);
+    let ip = guard::client_ip(&headers, state.trusted_ip_header.as_deref(), peer.map(|p| p.0));
+    if !state.limit.allow(&ip) {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
     let user_agent = headers
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok())
@@ -39,8 +35,8 @@ pub async fn pixel(
         .unwrap_or("")
         .to_string();
 
-    if !kit_id.is_empty() {
-        let _ = sqlx::query(
+    if guard::is_kit_id(&kit_id) {
+        let stored = sqlx::query(
             "INSERT INTO beacon_hits (kit_id, ip, user_agent, referrer) VALUES (?1, ?2, ?3, ?4)",
         )
         .bind(&kit_id)
@@ -49,6 +45,10 @@ pub async fn pixel(
         .bind(&referrer)
         .execute(&state.db)
         .await;
+        if let Err(e) = stored {
+            tracing::error!(error = %e, "beacon hit NOT stored");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
         tracing::info!(kit = %kit_id, ip = %ip, "beacon hit recorded");
     }
 

@@ -22,7 +22,7 @@ python3 -m laura_scanner.cli mitm
 python3 -m laura_scanner.cli relay --url https://example.com
 ```
 
-Optional: pipe findings to a LAURA backend with `--beacon-base https://laura.rfi-irfos.dev`.
+Optional: pipe findings to a LAURA backend with `--beacon-base https://laura.example.org`.
 
 Tests:
 
