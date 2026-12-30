@@ -1,7 +1,7 @@
 use axum::{
     extract::{ConnectInfo, Json, State},
     http::{HeaderMap, StatusCode},
-    response::IntoResponse,
+    response::{IntoResponse, Response},
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -50,10 +50,10 @@ pub async fn report(
     peer: Option<ConnectInfo<SocketAddr>>,
     headers: HeaderMap,
     Json(payload): Json<Sighting>,
-) -> impl IntoResponse {
+) -> Response {
     let ip = guard::client_ip(&headers, state.trusted_ip_header.as_deref(), peer.map(|p| p.0));
     if !state.limit.allow(&ip) {
-        return (StatusCode::TOO_MANY_REQUESTS, "slow down");
+        return (StatusCode::TOO_MANY_REQUESTS, "slow down").into_response();
     }
     let sense = if ALLOWED_SENSES.contains(&payload.sense.as_str()) {
         payload.sense
@@ -82,7 +82,7 @@ pub async fn report(
     .await;
     if let Err(e) = stored {
         tracing::error!(error = %e, "threat sighting NOT stored");
-        return (StatusCode::SERVICE_UNAVAILABLE, "not recorded");
+        return (StatusCode::SERVICE_UNAVAILABLE, "not recorded").into_response();
     }
 
     tracing::info!(
